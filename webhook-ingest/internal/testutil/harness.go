@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/convin/webhook-ingest/internal/config"
 	"github.com/convin/webhook-ingest/internal/httpapi"
@@ -16,6 +17,14 @@ import (
 	"github.com/convin/webhook-ingest/internal/stats"
 	"github.com/convin/webhook-ingest/internal/store"
 )
+
+// Harness is an in-process service plus HTTP server, started the same way
+// production starts: construct, Start, then serve.
+type Harness struct {
+	Server  *httptest.Server
+	Store   *store.Store
+	Service *ingest.Service
+}
 
 // IDs returns event, call, and account identifiers unique to this test, and
 // removes any rows owned by them before the test runs and again afterwards.
@@ -61,9 +70,33 @@ func NewStore(t *testing.T) *store.Store {
 // Postgres and Redis, and returns it alongside the store for assertions.
 func NewServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
-	cfg := config.Load()
+	h := NewHarness(t)
+	return h.Server, h.Store
+}
 
+// NewHarness starts a service with the production lifecycle (Start, HTTP,
+// Shutdown) and returns the pieces tests need to observe.
+func NewHarness(t *testing.T) *Harness {
+	t.Helper()
 	s := NewStore(t)
+	svc := NewService(t, s)
+
+	if err := svc.Start(context.Background()); err != nil {
+		t.Fatalf("service start: %v", err)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(httpapi.NewRouter(svc, log))
+	t.Cleanup(srv.Close)
+	return &Harness{Server: srv, Store: s, Service: svc}
+}
+
+// NewService builds an ingest service against an existing store. It does
+// not call Start; tests that need restoration or recovery should do that
+// themselves after arranging durable state.
+func NewService(t *testing.T, s *store.Store) *ingest.Service {
+	t.Helper()
+	cfg := config.Load()
 
 	rdb, err := redisclient.New(context.Background(), cfg.RedisAddr)
 	if err != nil {
@@ -73,8 +106,12 @@ func NewServer(t *testing.T) (*httptest.Server, *store.Store) {
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := ingest.New(s, stats.NewCache(), rdb, log)
-
-	srv := httptest.NewServer(httpapi.NewRouter(svc, log))
-	t.Cleanup(srv.Close)
-	return srv, s
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := svc.Shutdown(ctx); err != nil {
+			t.Errorf("service shutdown: %v", err)
+		}
+	})
+	return svc
 }

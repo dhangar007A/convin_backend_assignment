@@ -34,6 +34,20 @@ func (s *Service) Stats(accountID string) stats.AccountStats {
 	return s.cache.Get(accountID)
 }
 
+// Start restores process-local state after construction. The current
+// implementation is a stub so regression tests can compile against the
+// lifecycle the production server should use.
+func (s *Service) Start(ctx context.Context) error {
+	return nil
+}
+
+// Shutdown waits for in-flight background work. The current implementation
+// is a stub so regression tests can compile against the lifecycle the
+// production server should use.
+func (s *Service) Shutdown(ctx context.Context) error {
+	return nil
+}
+
 // Ingest stores a delivery and kicks off processing. Processing runs
 // asynchronously so the provider gets a fast acknowledgement.
 func (s *Service) Ingest(ctx context.Context, evt Event) error {

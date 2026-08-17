@@ -1,6 +1,7 @@
 package stats_test
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/convin/webhook-ingest/internal/stats"
@@ -28,5 +29,26 @@ func TestCacheGetUnknownAccountIsZero(t *testing.T) {
 	c := stats.NewCache()
 	if got := c.Get("nobody"); got.CallCount != 0 || got.TotalDurationSec != 0 {
 		t.Fatalf("got %+v, want zero value", got)
+	}
+}
+
+func TestCacheRecordConcurrent(t *testing.T) {
+	c := stats.NewCache()
+	const n = 200
+	const duration = 3
+
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func() {
+			defer wg.Done()
+			c.Record("acc", duration)
+		}()
+	}
+	wg.Wait()
+
+	got := c.Get("acc")
+	if got.CallCount != n || got.TotalDurationSec != int64(n*duration) {
+		t.Fatalf("got %+v, want CallCount=%d TotalDurationSec=%d", got, n, n*duration)
 	}
 }
