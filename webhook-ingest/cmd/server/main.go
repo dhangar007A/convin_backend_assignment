@@ -40,6 +40,11 @@ func main() {
 	defer func() { _ = rdb.Close() }()
 
 	svc := ingest.New(st, stats.NewCache(), rdb, log)
+	if err := svc.Start(ctx); err != nil {
+		log.Error("start service", "err", err)
+		os.Exit(1)
+	}
+
 	srv := &http.Server{Addr: cfg.HTTPAddr, Handler: httpapi.NewRouter(svc, log)}
 
 	go func() {
@@ -55,9 +60,15 @@ func main() {
 	<-stop
 
 	log.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Error("shutdown", "err", err)
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer httpCancel()
+	if err := srv.Shutdown(httpCtx); err != nil {
+		log.Error("http shutdown", "err", err)
+	}
+
+	svcCtx, svcCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer svcCancel()
+	if err := svc.Shutdown(svcCtx); err != nil {
+		log.Error("service shutdown", "err", err)
 	}
 }

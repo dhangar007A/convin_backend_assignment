@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -22,11 +23,16 @@ type Service struct {
 	cache *stats.Cache
 	rdb   *redis.Client
 	log   *slog.Logger
+
+	bg     context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 }
 
 // New builds a Service.
 func New(s *store.Store, c *stats.Cache, rdb *redis.Client, log *slog.Logger) *Service {
-	return &Service{store: s, cache: c, rdb: rdb, log: log}
+	bg, cancel := context.WithCancel(context.Background())
+	return &Service{store: s, cache: c, rdb: rdb, log: log, bg: bg, cancel: cancel}
 }
 
 // Stats returns the cached totals for an account.
@@ -34,8 +40,9 @@ func (s *Service) Stats(accountID string) stats.AccountStats {
 	return s.cache.Get(accountID)
 }
 
-// Start restores the in-memory stats cache from Postgres. Failures are
-// returned so the process does not serve an empty view of durable totals.
+// Start restores the in-memory stats cache from Postgres and resumes
+// recordings that were accepted but not finished. Failures are returned so
+// the process does not serve an empty view of durable totals.
 func (s *Service) Start(ctx context.Context) error {
 	all, err := s.store.AllAccountStats(ctx)
 	if err != nil {
@@ -49,14 +56,33 @@ func (s *Service) Start(ctx context.Context) error {
 		}
 	}
 	s.cache.Replace(loaded)
+
+	pending, err := s.store.PendingRecordings(ctx)
+	if err != nil {
+		return err
+	}
+	for _, rec := range pending {
+		s.enqueueRecording(rec)
+	}
 	return nil
 }
 
-// Shutdown waits for in-flight background work. The current implementation
-// is a stub so regression tests can compile against the lifecycle the
-// production server should use.
+// Shutdown waits for in-flight recording work up to ctx. If the deadline
+// expires, remaining jobs are cancelled so shutdown cannot block forever.
 func (s *Service) Shutdown(ctx context.Context) error {
-	return nil
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		s.cancel()
+		return nil
+	case <-ctx.Done():
+		s.cancel()
+		return ctx.Err()
+	}
 }
 
 // Ingest stores a delivery and kicks off processing. Processing runs
@@ -89,19 +115,34 @@ func (s *Service) Ingest(ctx context.Context, evt Event) error {
 
 	// Recordings are slow to fetch, so that part does not block the provider.
 	if rec.RecordingURL != "" {
-		go func() {
-			if err := s.processRecording(ctx, rec); err != nil {
-				// TODO: handle
-			}
-		}()
+		s.enqueueRecording(rec)
 	}
 
 	return nil
 }
 
+func (s *Service) enqueueRecording(rec store.Event) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if err := s.processRecording(s.bg, rec); err != nil {
+			s.log.Error("recording processing failed",
+				"event_id", rec.EventID,
+				"call_id", rec.CallID,
+				"err", err)
+		}
+	}()
+}
+
 // processRecording downloads and transcodes the call recording, then marks
 // the call as done.
 func (s *Service) processRecording(ctx context.Context, rec store.Event) error {
-	time.Sleep(recordingWork)
+	timer := time.NewTimer(recordingWork)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	return s.store.MarkRecordingProcessed(ctx, rec.CallID)
 }

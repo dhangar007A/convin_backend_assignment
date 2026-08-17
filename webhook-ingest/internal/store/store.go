@@ -202,3 +202,28 @@ func (s *Store) AllAccountStats(ctx context.Context) (map[string]Stats, error) {
 	}
 	return out, rows.Err()
 }
+
+// PendingRecordings returns calls that have a recording URL but have not
+// been marked processed. Used to resume work after a restart.
+func (s *Store) PendingRecordings(ctx context.Context) ([]Event, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT call_id, account_id, status, duration_sec, recording_url
+		 FROM calls
+		 WHERE recording_processed = FALSE
+		   AND recording_url IS NOT NULL
+		   AND recording_url <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.CallID, &e.AccountID, &e.Status, &e.DurationSec, &e.RecordingURL); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
