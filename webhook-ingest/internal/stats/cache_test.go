@@ -52,3 +52,17 @@ func TestCacheRecordConcurrent(t *testing.T) {
 		t.Fatalf("got %+v, want CallCount=%d TotalDurationSec=%d", got, n, n*duration)
 	}
 }
+
+func TestCacheReplaceCopiesSnapshot(t *testing.T) {
+	c := stats.NewCache()
+	src := map[string]stats.AccountStats{
+		"acc_1": {CallCount: 4, TotalDurationSec: 40},
+	}
+	c.Replace(src)
+	src["acc_1"] = stats.AccountStats{CallCount: 99, TotalDurationSec: 99}
+
+	got := c.Get("acc_1")
+	if got.CallCount != 4 || got.TotalDurationSec != 40 {
+		t.Fatalf("got %+v, want the snapshot passed to Replace", got)
+	}
+}

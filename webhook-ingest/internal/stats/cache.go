@@ -15,33 +15,41 @@ type AccountStats struct {
 // Cache holds per-account running totals.
 type Cache struct {
 	mu sync.RWMutex
-	m  map[string]*AccountStats
+	m  map[string]AccountStats
 }
 
 // NewCache returns an empty cache.
 func NewCache() *Cache {
-	return &Cache{m: make(map[string]*AccountStats)}
+	return &Cache{m: make(map[string]AccountStats)}
 }
 
 // Get returns a snapshot of an account's totals. Unknown accounts read as zero.
 func (c *Cache) Get(accountID string) AccountStats {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-
-	s, ok := c.m[accountID]
-	if !ok {
-		return AccountStats{}
-	}
-	return *s
+	return c.m[accountID]
 }
 
 // Record folds one completed call into an account's running totals.
 func (c *Cache) Record(accountID string, durationSec int) {
-	s, ok := c.m[accountID]
-	if !ok {
-		s = &AccountStats{}
-		c.m[accountID] = s
-	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	s := c.m[accountID]
 	s.CallCount++
 	s.TotalDurationSec += int64(durationSec)
+	c.m[accountID] = s
+}
+
+// Replace overwrites the cache with a snapshot. Values are copied so the
+// caller cannot mutate cache internals through the input map.
+func (c *Cache) Replace(accounts map[string]AccountStats) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	next := make(map[string]AccountStats, len(accounts))
+	for id, st := range accounts {
+		next[id] = st
+	}
+	c.m = next
 }

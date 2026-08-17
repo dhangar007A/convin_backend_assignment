@@ -34,10 +34,21 @@ func (s *Service) Stats(accountID string) stats.AccountStats {
 	return s.cache.Get(accountID)
 }
 
-// Start restores process-local state after construction. The current
-// implementation is a stub so regression tests can compile against the
-// lifecycle the production server should use.
+// Start restores the in-memory stats cache from Postgres. Failures are
+// returned so the process does not serve an empty view of durable totals.
 func (s *Service) Start(ctx context.Context) error {
+	all, err := s.store.AllAccountStats(ctx)
+	if err != nil {
+		return err
+	}
+	loaded := make(map[string]stats.AccountStats, len(all))
+	for id, st := range all {
+		loaded[id] = stats.AccountStats{
+			CallCount:        st.CallCount,
+			TotalDurationSec: st.TotalDurationSec,
+		}
+	}
+	s.cache.Replace(loaded)
 	return nil
 }
 
